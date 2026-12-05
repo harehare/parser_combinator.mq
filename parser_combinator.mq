@@ -23,8 +23,11 @@ end
 
 # === Internal helpers ===
 
+# Indexing past the end yields `None`, so this needs no `len(input)` call.
+# `len` on a string counts its characters each time, which would make every
+# per-character step O(n) and a whole parse O(n^2).
 def _pc_ch(input, pos):
-  if (pos >= len(input)): None else: input[pos]
+  input[pos]
 end
 
 def _pc_is_digit(ch):
@@ -32,11 +35,11 @@ def _pc_is_digit(ch):
 end
 
 def _pc_is_alpha(ch):
-  !is_none(ch) && is_regex_match(ch, "^[a-zA-Z]$")
+  !is_none(ch) && ((ch >= "a" && ch <= "z") || (ch >= "A" && ch <= "Z"))
 end
 
 def _pc_is_alnum(ch):
-  !is_none(ch) && is_regex_match(ch, "^[a-zA-Z0-9]$")
+  _pc_is_alpha(ch) || _pc_is_digit(ch)
 end
 
 def _pc_is_space(ch):
@@ -72,7 +75,7 @@ end
 def pc_tag(s):
   fn(input, pos):
     let end_pos = pos + len(s)
-    | if (end_pos <= len(input) && slice(input, pos, end_pos) == s): pc_ok(end_pos, s)
+    | if (slice(input, pos, end_pos) == s): pc_ok(end_pos, s)
       else: pc_err(pos, "expected \"" + s + "\"");
 end
 
@@ -126,7 +129,7 @@ end
 # Succeeds only when the input is fully consumed. Consumes nothing.
 def pc_eof():
   fn(input, pos):
-    if (pos >= len(input)): pc_ok(pos, None) else: pc_err(pos, "expected end of input");
+    if (is_none(_pc_ch(input, pos))): pc_ok(pos, None) else: pc_err(pos, "expected end of input");
 end
 
 # Always succeeds, consuming the rest of the input.
@@ -195,12 +198,21 @@ end
 
 # Runs `p1` then `p2`, keeping only `p2`'s value.
 def pc_preceded(p1, p2):
-  pc_map(pc_pair(p1, p2), fn(pair): pair[1];)
+  fn(input, pos):
+    let r1 = p1(input, pos)
+    | if (!r1["ok"]): r1 else: p2(input, r1["pos"]);
 end
 
 # Runs `p1` then `p2`, keeping only `p1`'s value.
 def pc_terminated(p1, p2):
-  pc_map(pc_pair(p1, p2), fn(pair): pair[0];)
+  fn(input, pos):
+    let r1 = p1(input, pos)
+    | if (!r1["ok"]): r1
+      else:
+        do
+          let r2 = p2(input, r1["pos"])
+          | if (!r2["ok"]): r2 else: pc_ok(r2["pos"], r1["value"])
+        end;
 end
 
 # Runs `open`, then `p`, then `close`, keeping only `p`'s value.
@@ -261,9 +273,9 @@ end
 
 # Repeats `p` one or more times. Fails if `p` does not match at least once.
 def pc_many1(p):
-  fn(input, pos):
-    let many0_p = pc_many0(p)
-    | let r = many0_p(input, pos)
+  let many0_p = pc_many0(p)
+  | fn(input, pos):
+    let r = many0_p(input, pos)
     | if (is_empty(r["value"])): pc_err(pos, "expected at least one match") else: r;
 end
 
@@ -286,13 +298,13 @@ end
 
 # Repeats `p`, separated by `sep`, zero or more times. Always succeeds.
 def pc_sep_by0(p, sep):
-  fn(input, pos):
+  let tail_p = pc_many0(pc_preceded(sep, p))
+  | fn(input, pos):
     let first_ = p(input, pos)
     | if (!first_["ok"]): pc_ok(pos, [])
       else:
         do
-          let tail_p = pc_many0(pc_preceded(sep, p))
-          | let rest_ = tail_p(input, first_["pos"])
+          let rest_ = tail_p(input, first_["pos"])
           | pc_ok(rest_["pos"], [first_["value"]] + rest_["value"])
         end;
 end
@@ -300,9 +312,9 @@ end
 # Repeats `p`, separated by `sep`, one or more times.
 # Fails if `p` does not match at least once.
 def pc_sep_by1(p, sep):
-  fn(input, pos):
-    let sep_by0_p = pc_sep_by0(p, sep)
-    | let r = sep_by0_p(input, pos)
+  let sep_by0_p = pc_sep_by0(p, sep)
+  | fn(input, pos):
+    let r = sep_by0_p(input, pos)
     | if (is_empty(r["value"])): pc_err(pos, "expected at least one match") else: r;
 end
 
@@ -335,15 +347,16 @@ end
 def pc_take_while(pred):
   fn(input, pos):
     var cur = pos
-    | let _ = while (cur < len(input) && pred(input[cur])): cur += 1 end
+    | var ch = _pc_ch(input, cur)
+    | let _ = while (!is_none(ch) && pred(ch)): do cur += 1 | ch = _pc_ch(input, cur) | cur end end
     | pc_ok(cur, slice(input, pos, cur));
 end
 
 # Like `pc_take_while`, but fails if zero characters are consumed.
 def pc_take_while1(pred):
-  fn(input, pos):
-    let take_while_p = pc_take_while(pred)
-    | let r = take_while_p(input, pos)
+  let take_while_p = pc_take_while(pred)
+  | fn(input, pos):
+    let r = take_while_p(input, pos)
     | if (r["pos"] == pos): pc_err(pos, "expected at least one matching character") else: r;
 end
 
@@ -360,7 +373,7 @@ end
 def pc_take(n):
   fn(input, pos):
     let end_pos = pos + n
-    | if (end_pos > len(input)): pc_err(pos, "expected " + to_string(n) + " more characters")
+    | if (n > 0 && is_none(_pc_ch(input, end_pos - 1))): pc_err(pos, "expected " + to_string(n) + " more characters")
       else: pc_ok(end_pos, slice(input, pos, end_pos));
 end
 
@@ -403,4 +416,30 @@ def pc_run(p, input):
         let loc = pc_pos_to_line_col(src, r["pos"])
         | error(r["error"] + " at line " + to_string(loc["line"]) + ", column " + to_string(loc["col"]))
       end
+end
+
+# Runs `p` repeatedly from the start of `input` and returns a coroutine that
+# yields each parsed value lazily, one per `next()`. Nothing is parsed until
+# the coroutine is advanced, so `pc_stream(record, input) | take(10) | collect()`
+# parses only the first ten records of a large input.
+# The coroutine completes when the input is fully consumed. Raises a
+# descriptive error (with line/column information) when `p` fails before the
+# end of the input, or succeeds without consuming anything.
+def pc_stream(p, input):
+  let src = to_string(input)
+  | var cur = 0
+  | var go = true
+  | while (go):
+      let r = p(src, cur)
+      | if (r["ok"] && r["pos"] > cur):
+          do cur = r["pos"] | yield: r["value"] end
+        elif (is_none(_pc_ch(src, cur))):
+          do go = false | None end
+        else:
+          do
+            let loc = pc_pos_to_line_col(src, r["pos"])
+            | let message = if (r["ok"]): "parser consumed no input" else: r["error"]
+            | error(message + " at line " + to_string(loc["line"]) + ", column " + to_string(loc["col"]))
+          end
+    end
 end

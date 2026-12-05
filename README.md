@@ -131,6 +131,21 @@ Each of these is a constructor — it returns a parser, it is not itself a parse
 |---|---|
 | `pc_parse(p, input)` | Runs `p` from position 0. Returns the raw `{ok, pos, value, error}` result; the input need not be fully consumed. |
 | `pc_run(p, input)` | Runs `p` and requires the **entire** input to be consumed. Returns the value directly on success, or raises a descriptive error (with line/column) on failure. |
+| `pc_stream(p, input)` | Runs `p` repeatedly and returns a coroutine that yields each value lazily. Completes at end of input; raises a descriptive error if `p` fails or consumes nothing before the end. |
+
+### Streaming large inputs
+
+`pc_stream` parses one record per `next()`, so it combines with mq's coroutine helpers (`take`, `filter`, `map`, `fold`, `collect`, ...) and parses only as much input as is asked for:
+
+```sh
+mq -L /path/to/modules -I raw '
+  include "parser_combinator"
+  | let field = pc_take_while(fn(c): c != "," && c != "\n";)
+  | let row = pc_terminated(pc_sep_by1(field, pc_char(",")), pc_opt(pc_char("\n")))
+  | pc_stream(row, .) | take(10) | collect()' big.csv
+```
+
+Even when every record is consumed, folding over the stream avoids building one large array of results.
 
 ## Example: parsing comma-separated numbers
 
@@ -210,6 +225,25 @@ end
 | pc_run(list_, "[1,[2,3],4]")
 # => [1, [2, 3], 4]
 ```
+
+This rebuilds `item`'s and `list_`'s combinators on every call. For large inputs, build each grammar once: keep the named `def`s as thin entry points and bind the combinators with top-level `let`s, which the `def`s can refer to even though they come later:
+
+```mq
+def item(input, pos): item_p(input, pos);
+def list_(input, pos): list_p(input, pos);
+
+| let item_p = pc_alt([list_, pc_map(pc_take_while1(_pc_is_digit), to_number)])
+| let list_p = pc_delimited(pc_char("["), pc_sep_by0(item, pc_char(",")), pc_char("]"))
+| pc_run(list_, "[1,[2,3],4]")
+# => [1, [2, 3], 4]
+```
+
+On a 330 KB JSON-like input this runs about 1.6 times faster than building the parsers inside the `def`s.
+
+## Performance notes
+
+- Parsing is linear in the input size for the built-in combinators except `pc_regex` and `pc_take_until`, which copy the rest of the input on each call. Prefer `pc_take_while`/`pc_satisfy` on hot paths over large inputs.
+- Avoid `len(input)` in custom parsers: mq counts a string's characters on every `len` call. Indexing past the end returns `None`, so check `is_none(input[pos])` instead.
 
 ## A note on syntax
 

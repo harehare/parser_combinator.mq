@@ -737,3 +737,73 @@ end
 def test_arith_nested_parens():
   assert_eq(pc_run(arith_ws(arith_expr), "2 * (3 + 4) - 5"), 9)
 end
+
+# === Bounds checks without len(input) ===
+
+def test_tag_partially_past_end():
+  let p = pc_tag("abc")
+  | let r = p("xab", 1)
+  | assert_eq(r["ok"], false)
+end
+
+def test_take_exactly_to_end():
+  let p = pc_take(3)
+  | let r = p("xabc", 1)
+  | assert_eq(r["ok"], true)
+  | assert_eq(r["value"], "abc")
+end
+
+def test_take_past_end():
+  let p = pc_take(4)
+  | let r = p("xabc", 1)
+  | assert_eq(r["ok"], false)
+end
+
+def test_take_while_stops_at_end():
+  let p = pc_take_while(_pc_is_digit)
+  | let r = p("ab123", 2)
+  | assert_eq(r["value"], "123")
+  | assert_eq(r["pos"], 5)
+end
+
+def test_alnum_classes():
+  assert_eq(pc_run(pc_many1(pc_alnum()), "aZ09"), ["a", "Z", "0", "9"])
+  | let r = pc_parse(pc_alpha(), "1")
+  | assert_eq(r["ok"], false)
+end
+
+# === pc_stream ===
+
+def stream_row():
+  pc_terminated(pc_sep_by1(pc_take_while(fn(c): c != "," && c != "\n";), pc_char(",")), pc_opt(pc_char("\n")))
+end
+
+def test_stream_yields_every_value():
+  assert_eq(pc_stream(stream_row(), "a,b\nc,d\ne") | collect(), [["a", "b"], ["c", "d"], ["e"]])
+end
+
+def test_stream_is_lazy():
+  assert_eq(pc_stream(stream_row(), "a\nb\nc\nd") | take(2) | collect(), [["a"], ["b"]])
+end
+
+def test_stream_empty_input():
+  assert_eq(pc_stream(pc_digit(), "") | collect(), [])
+end
+
+def test_stream_returns_coroutine():
+  assert_eq(is_coroutine(pc_stream(pc_digit(), "12")), true)
+end
+
+# === Recursive grammar built once ===
+
+def hoisted_item(input, pos): hoisted_item_p(input, pos);
+
+def hoisted_list(input, pos): hoisted_list_p(input, pos);
+
+| let hoisted_item_p = pc_alt([hoisted_list, pc_map(pc_take_while1(_pc_is_digit), to_number)])
+| let hoisted_list_p = pc_delimited(pc_char("["), pc_sep_by0(hoisted_item, pc_char(",")), pc_char("]"))
+|
+
+def test_hoisted_recursive_grammar():
+  assert_eq(pc_run(hoisted_list, "[1,[2,3],4]"), [1, [2, 3], 4])
+end
